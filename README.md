@@ -311,6 +311,61 @@ indicative of large uncertainties in both velocity and depth estimations.
 `differential_evolution` optimiser. `iw.message` returns the "message" field.
 
 
+### Postprocessing velocity fields
+
+`iw.postprocess()` rejects outliers without changing the raw results. Filtered
+copies are stored in `iw.vx_filtered`, `iw.vy_filtered`, `iw.depth_filtered` and
+`iw.quality_filtered`; rejected vectors and their depth/quality become NaN.
+`iw.valid_filtered` marks retained vectors. Each call starts from the raw data.
+
+Two independent Boolean selectors enable median rejection (both default to True).
+Quality is checked first, then velocity, iteratively until stable; accepted
+values are not replaced by medians. `size` is the neighbourhood in grid cells.
+The velocity threshold applies separately to each component, in m/s; the quality
+threshold is in quality units. Quality filtering requires a quality field.
+
+```python
+# After iw.velocimetry(...): enable both checks.
+iw.postprocess(
+    median_filter_velocity=True,
+    median_filter_quality=True,
+    size=(3, 3),
+    velocity_threshold=0.6,
+    quality_threshold=0.05,
+)
+
+# Velocity check only, with an optional speed cutoff.
+iw.postprocess(median_filter_velocity=True, median_filter_quality=False, max_speed=4.0)
+
+# No median checks: apply a supplied validity mask only.
+iw.postprocess(median_filter_velocity=False, median_filter_quality=False, valid=valid)
+```
+
+Nonfinite velocities are always removed. Validity flags are used when available
+and skipped otherwise; `remove_invalid=False` ignores them. An optional
+`min_quality` cutoff can also be supplied. Numerical thresholds are application
+choices and should be checked for the data being analysed.
+
+Automatic selection fits two Gaussian quality populations with a shared spread
+and requires a clear valley in the observed PDF. `q_probability` is model
+membership, not measurement accuracy. Weak separation produces a warning and
+skips the automatic cutoff.
+
+```python
+iw.postprocess(min_quality="auto", q_probability=0.95)
+print(iw.q_threshold)       # selected cutoff, or None if no clear separation
+print(iw.q_threshold_info)  # fit diagnostics and reason
+```
+
+```python
+iw.plot_velocimetry(mode="raw", scale=10)       # default
+iw.plot_velocimetry(mode="filtered", scale=10)
+iw.plot_velocimetry(mode="both", raw_color="0.7", color="b", scale=10)
+```
+
+In `"both"` mode, raw vectors appear underneath filtered vectors in a different
+colour, with the same arrow scale. Raw results remain available for comparison.
+
 ### Estimating water depth as well as x and y-directional velocity
 
 The depth estimation is enabled by setting `depth = 0` in `iw.velocimetry`:
