@@ -100,6 +100,7 @@ class Iwave(object):
         self.quality = None  # quality parameter (0 < q < 1), where 1 is highest quality and 0 is lowest quality
         self.status = None  # Boolean flag indicating if the optimizer exited successfully
         self.message = None  # termination message returned by the optimiser
+        self._clear_filtered()
                 
     def __repr__(self):
         if self.imgs is not None:
@@ -507,13 +508,153 @@ class Iwave(object):
         self.d = output[:, 2].reshape(len(self.y), len(self.x))
         self.cost = cost.reshape(len(self.y), len(self.x))
         self.quality = quality.reshape(len(self.y), len(self.x))
+        self._clear_filtered()
         self.status = True
         self.message = "Optimization terminated successfully."
         
     
-    def plot_velocimetry(self, ax: Optional[matplotlib.axes.Axes] = None, **kwargs):
-        """Plot the estimated velocity components u and v on the axes instance."""
+    def _clear_filtered(self):
+        """Discard filtered fields when a new velocity result becomes available."""
+        self.vx_filtered = None
+        self.vy_filtered = None
+        self.depth_filtered = None
+        self.quality_filtered = None
+        self.valid_filtered = None
+        self.q_threshold = None
+        self.q_threshold_info = None
+
+    def _set_filtered(self, result):
+        """Store aligned filtered copies without changing any raw fit results."""
+        self.vx_filtered = result.vx
+        self.vy_filtered = result.vy
+        self.depth_filtered = result.depth
+        self.quality_filtered = result.quality
+        self.valid_filtered = result.valid
+        return result
+
+    def postprocess(
+        self, *, median_filter_velocity=True, median_filter_quality=True,
+        size=(3, 3), velocity_threshold=0.6, quality_threshold=0.05,
+        valid=None, remove_invalid=True, min_quality=None, max_speed=None,
+        q_probability=0.95, verbose=False,
+    ):
+        """Filter fresh copies of the raw results using independent Boolean selectors.
+
+        Apply optional validity/quality/speed cutoffs, then the enabled median
+        checks: quality first, velocity second. size is in grid cells; median
+        thresholds are absolute differences (velocity in m/s). Quality filtering
+        requires a quality field. Checks reject vectors rather than smooth them.
+
+        Raw results are unchanged. Store copies in vx_filtered, vy_filtered,
+        depth_filtered and quality_filtered, setting all to NaN where a vector
+        is rejected. valid_filtered contains the retained-vector mask. Missing
+        validity masks and scalar overall status are skipped. Each call starts
+        from raw data and returns a PostprocessResult.
+
+        min_quality='auto' fits two separated Gaussian quality populations before
+        median checks. q_probability sets higher-quality group membership at the
+        cutoff, not measurement accuracy. q_threshold stores the selected cutoff;
+        q_threshold_info stores diagnostics. Without convincing separation, warn
+        and skip the automatic cutoff. Other enabled filters still run.
+        """
+        from .postprocess import (
+            estimate_q_threshold,
+            filter_velocities,
+            median_filter_velocity as filter_velocity,
+            median_filter_quality as filter_quality,
+        )
+
+        for flag, name in ((median_filter_velocity, 'median_filter_velocity'),
+                           (median_filter_quality, 'median_filter_quality')):
+            if not isinstance(flag, (bool, np.bool_)):
+                raise TypeError(name + ' must be Boolean.')
+        if self.vx is None or self.vy is None:
+            raise ValueError('No velocity field is available. Run velocimetry or set vx and vy first.')
+        if valid is None and remove_invalid:
+            status = getattr(self, 'status', None)
+            candidates = (getattr(self, 'valid', None), getattr(status, 'windows', None), status)
+            for candidate in candidates:
+                # A scalar overall flag cannot identify individual failed vectors.
+                if candidate is not None and np.ndim(candidate) != 0:
+                    valid = candidate
+                    break
+        automatic = isinstance(min_quality, str) and min_quality == 'auto'
+        result = filter_velocities(
+            self.vx, self.vy, self.quality, self.d, valid=valid,
+            remove_invalid=remove_invalid,
+            min_quality=None if automatic else min_quality, max_speed=max_speed,
+        )
+        cutoff = None if automatic or min_quality is None else float(min_quality)
+        info = None
+        if automatic:
+            if result.quality is None:
+                raise ValueError("min_quality='auto' requires a quality field.")
+            info = estimate_q_threshold(result.quality[result.valid], probability=q_probability)
+            cutoff = info['threshold']
+            if cutoff is None:
+                from warnings import warn
+                warn('Automatic quality threshold skipped: ' + info['reason'], UserWarning, stacklevel=2)
+            result = filter_velocities(
+                result.vx, result.vy, result.quality, result.depth,
+                valid=np.isfinite(result.quality), min_quality=cutoff,
+            )
+        if median_filter_quality:
+            result = filter_quality(
+                result.vx, result.vy, result.quality, result.depth,
+                size=size, threshold=quality_threshold, verbose=verbose,
+            )
+        if median_filter_velocity:
+            result = filter_velocity(
+                result.vx, result.vy, result.quality, result.depth,
+                size=size, threshold=velocity_threshold, verbose=verbose,
+            )
+        self.q_threshold = cutoff
+        self.q_threshold_info = info
+        return self._set_filtered(result)
+
+    def plot_velocimetry(self, ax: Optional[matplotlib.axes.Axes] = None,
+                         mode='raw', raw_color='0.7', **kwargs):
+        """Plot raw, filtered, or both velocity fields on the same axes.
+
+        mode='raw' retains the original behaviour and returns one Quiver artist.
+        mode='filtered' uses the filtered fields and returns one Quiver artist.
+        mode='both' returns (raw_artist, filtered_artist), drawing raw vectors
+        underneath in raw_color (default grey), and filtered vectors in color
+        (default C0). Both layers share one scale, even when scale is automatic.
+        Run postprocess() before requesting filtered data.
+        Remaining keyword arguments are passed to Matplotlib's quiver.
+        """
+        if mode not in ('raw', 'filtered', 'both'):
+            raise ValueError("mode must be 'raw', 'filtered' or 'both'.")
+        if mode != 'raw' and self.vx_filtered is None:
+            raise ValueError('No filtered field is available. Run postprocess() first.')
         if ax is None:
             ax = plt.axes()
-        p = ax.quiver(self.x, self.y, self.vx, self.vy, **kwargs)
-        return p
+        if mode == 'raw':
+            return ax.quiver(self.x, self.y, self.vx, self.vy, **kwargs)
+        filtered_options = dict(kwargs)
+        filtered_options.setdefault('color', 'C0')
+        if mode == 'filtered':
+            return ax.quiver(self.x, self.y, self.vx_filtered, self.vy_filtered, **filtered_options)
+        raw_options = dict(kwargs)
+        raw_options['color'] = raw_color
+        raw_options['label'] = 'Raw'
+        raw_artist = ax.quiver(self.x, self.y, self.vx, self.vy, **raw_options)
+        # Keep raw vectors a constant colour even if a colour array was supplied.
+        raw_artist.set_array(None)
+        raw_artist.set_facecolor(raw_color)
+        if kwargs.get('scale') is None:
+            # Matplotlib computes its automatic scale on the first draw. Reuse
+            # that scale so the overlay does not compare differently sized arrows.
+            speed = np.hypot(self.vx, self.vy)
+            if np.any(np.isfinite(speed) & (speed > 0)):
+                ax.figure.canvas.draw()
+            else:
+                # Empty or zero fields have no useful automatic arrow scale.
+                raw_artist.scale = 1.0
+            filtered_options['scale'] = raw_artist.scale
+        filtered_options.setdefault('label', 'Filtered')
+        filtered_artist = ax.quiver(
+            self.x, self.y, self.vx_filtered, self.vy_filtered, **filtered_options,
+        )
+        return raw_artist, filtered_artist
