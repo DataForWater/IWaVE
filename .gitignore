@@ -19,6 +19,8 @@ build/
 develop-eggs/
 dist/
 downloads/
+experiments/
+patches/
 eggs/
 .eggs/
 lib/
@@ -76,6 +78,7 @@ target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
+.ipynb
 
 # pyenv
 .python-version
