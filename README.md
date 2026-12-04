@@ -321,8 +321,10 @@ copies are stored in `iw.vx_filtered`, `iw.vy_filtered`, `iw.depth_filtered` and
 Two independent Boolean selectors enable median rejection (both default to True).
 Quality is checked first, then velocity, iteratively until stable; accepted
 values are not replaced by medians. `size` is the neighbourhood in grid cells.
-The velocity threshold applies separately to each component, in m/s; the quality
-threshold is in quality units. Quality filtering requires a quality field.
+`velocity_median_tolerance` is the allowed absolute deviation of each component
+from its local median, in m/s; `quality_median_tolerance` is the allowed deviation
+from the local quality median, in quality units. These differ from the absolute
+cutoffs `min_quality` and `max_speed`. Quality filtering requires a quality field.
 
 ```python
 # After iw.velocimetry(...): enable both checks.
@@ -330,8 +332,8 @@ iw.postprocess(
     median_filter_velocity=True,
     median_filter_quality=True,
     size=(3, 3),
-    velocity_threshold=0.6,
-    quality_threshold=0.05,
+    velocity_median_tolerance=0.6,
+    quality_median_tolerance=0.05,
 )
 
 # Velocity check only, with an optional speed cutoff.
@@ -365,6 +367,22 @@ iw.plot_velocimetry(mode="both", raw_color="0.7", color="b", scale=10)
 
 In `"both"` mode, raw vectors appear underneath filtered vectors in a different
 colour, with the same arrow scale. Raw results remain available for comparison.
+
+Add streamlines over the same raw, filtered or comparison field:
+
+```python
+artist = iw.plot_velocimetry(
+    mode="filtered", streamlines=True, scale=10,
+    streamline_options={
+        "density": 1.0, "linewidth": 0.5,
+        "color": "speed", "cmap": "viridis", "arrowsize": 0.001,
+    },
+)
+# Optional speed colour bar:
+plt.colorbar(artist.streamlines.lines, ax=artist.axes, label="Speed [m/s]")
+```
+
+Streamlines are off by default. A regular rectangular grid with at least two rows and columns is required in order to plot streamlines.
 
 ### Estimating water depth as well as x and y-directional velocity
 
