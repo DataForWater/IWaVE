@@ -1,7 +1,8 @@
-"""Postprocessing of saved velocity fields, without optimiser diagnostics.
+"""Postprocessing and streamline overlays, without optimiser diagnostics.
 
 Median filters iteratively reject vectors; they never replace measurements by
-medians. Each function returns independent arrays and leaves its inputs unchanged.
+medians. Filtering returns independent arrays and leaves its inputs unchanged.
+Streamline overlays preserve gaps and never modify the plotted velocity fields.
 """
 from dataclasses import dataclass
 from numbers import Integral, Real
@@ -41,6 +42,66 @@ def _field(value, name, shape=None):
         raise ValueError(name + ' must have the same shape as vx.')
     # Convert integer inputs and masked entries without changing the caller's data.
     return np.ma.array(array, dtype=float, copy=True).filled(np.nan)
+
+
+def _plot_streamlines(ax, x, y, vx, vy, *, quiver_angles='uv', **options):
+    """Draw masked streamlines in the same direction as the quiver arrows.
+
+    Coordinates must describe a regular rectangular grid. Missing vectors remain
+    holes: no gap filling or extrapolation is performed. This helper works on
+    copies, so displaying filtered results cannot change either velocity field.
+    """
+    u = _field(vx, 'vx')
+    v = _field(vy, 'vy', u.shape)
+    x = np.ma.asarray(x, dtype=float).filled(np.nan)
+    y = np.ma.asarray(y, dtype=float).filled(np.nan)
+    # Accept either the usual Iwave centre vectors or rectangular meshgrids.
+    if x.ndim == 2 and x.shape == u.shape and np.allclose(x, x[0:1, :]):
+        x = x[0]
+    if y.ndim == 2 and y.shape == u.shape and np.allclose(y, y[:, 0:1]):
+        y = y[:, 0]
+    for coordinate, length, name in ((x, u.shape[1], 'x'), (y, u.shape[0], 'y')):
+        if (coordinate.ndim != 1 or len(coordinate) != length or length < 2
+                or not np.isfinite(coordinate).all()):
+            raise ValueError('Streamlines require at least two finite '+name+' coordinates matching the field.')
+        spacing = np.diff(coordinate)
+        if not ((np.all(spacing > 0) or np.all(spacing < 0))
+                and np.allclose(spacing, spacing[0])):
+            raise ValueError('Streamlines require strictly monotone, evenly spaced '+name+' coordinates.')
+    if ax.get_xscale() != 'linear' or ax.get_yscale() != 'linear':
+        raise ValueError('Streamlines require linear coordinate axes.')
+    if not isinstance(quiver_angles, str) or quiver_angles not in ('uv', 'xy'):
+        raise ValueError("Streamlines support quiver angles='uv' or 'xy', not explicit angle arrays.")
+    mask = ~np.isfinite(u) | ~np.isfinite(v)
+    speed = np.ma.array(np.hypot(u, v), mask=mask)
+    u, v = np.ma.array(u, mask=mask), np.ma.array(v, mask=mask)
+    if quiver_angles == 'uv':
+        # Default quiver directions are in display coordinates. An upper-origin
+        # image reverses the y axis, so streamplot needs -vy to point the same
+        # way. With angles='xy', both artists already use data directions.
+        if ax.xaxis_inverted():
+            u = -u
+        if ax.yaxis_inverted():
+            v = -v
+    options = dict(options)
+    if isinstance(options.get('color'), str) and options['color'] == 'speed':
+        options['color'] = speed
+    # Matplotlib needs increasing centre coordinates. Reverse the matching data
+    # rows/columns as well; this changes sample order, not the velocity signs.
+    reverse_x, reverse_y = x[0] > x[-1], y[0] > y[-1]
+    rows = slice(None, None, -1) if reverse_y else slice(None)
+    columns = slice(None, None, -1) if reverse_x else slice(None)
+    for key in ('color', 'linewidth'):
+        if key in options and np.ndim(options[key]) == 2:
+            options[key] = np.ma.asarray(options[key])[rows, columns]
+    if reverse_x:
+        x = x[::-1]
+    if reverse_y:
+        y = y[::-1]
+    # Iwave positions are image pixels, with the same length scale on both axes.
+    # Equal aspect keeps streamline tangents and default quiver directions aligned.
+    ax.set_aspect('equal', adjustable='box')
+    return ax.streamplot(x, y, u[rows, columns], v[rows, columns], **options)
 
 
 def _threshold(value, name, nonnegative=True):

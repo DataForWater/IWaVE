@@ -534,16 +534,20 @@ class Iwave(object):
 
     def postprocess(
         self, *, median_filter_velocity=True, median_filter_quality=True,
-        size=(3, 3), velocity_threshold=0.6, quality_threshold=0.05,
+        size=(3, 3), velocity_median_tolerance=0.6, quality_median_tolerance=0.05,
         valid=None, remove_invalid=True, min_quality=None, max_speed=None,
         q_probability=0.95, verbose=False,
     ):
         """Filter fresh copies of the raw results using independent Boolean selectors.
 
         Apply optional validity/quality/speed cutoffs, then the enabled median
-        checks: quality first, velocity second. size is in grid cells; median
-        thresholds are absolute differences (velocity in m/s). Quality filtering
-        requires a quality field. Checks reject vectors rather than smooth them.
+        checks: quality first, velocity second. size is in grid cells.
+        velocity_median_tolerance is the allowed absolute deviation of either
+        component from its local median, in m/s. quality_median_tolerance is the
+        allowed absolute deviation from the local quality median, in quality
+        units. Unlike min_quality and max_speed, these are not absolute field
+        cutoffs. Quality filtering requires a quality field. Checks reject
+        vectors rather than smooth them.
 
         Raw results are unchanged. Store copies in vx_filtered, vy_filtered,
         depth_filtered and quality_filtered, setting all to NaN where a vector
@@ -601,19 +605,20 @@ class Iwave(object):
         if median_filter_quality:
             result = filter_quality(
                 result.vx, result.vy, result.quality, result.depth,
-                size=size, threshold=quality_threshold, verbose=verbose,
+                size=size, threshold=quality_median_tolerance, verbose=verbose,
             )
         if median_filter_velocity:
             result = filter_velocity(
                 result.vx, result.vy, result.quality, result.depth,
-                size=size, threshold=velocity_threshold, verbose=verbose,
+                size=size, threshold=velocity_median_tolerance, verbose=verbose,
             )
         self.q_threshold = cutoff
         self.q_threshold_info = info
         return self._set_filtered(result)
 
     def plot_velocimetry(self, ax: Optional[matplotlib.axes.Axes] = None,
-                         mode='raw', raw_color='0.7', **kwargs):
+                         mode='raw', raw_color='0.7', *, streamlines=False,
+                         streamline_options=None, **kwargs):
         """Plot raw, filtered, or both velocity fields on the same axes.
 
         mode='raw' retains the original behaviour and returns one Quiver artist.
@@ -622,20 +627,57 @@ class Iwave(object):
         underneath in raw_color (default grey), and filtered vectors in color
         (default C0). Both layers share one scale, even when scale is automatic.
         Run postprocess() before requesting filtered data.
-        Remaining keyword arguments are passed to Matplotlib's quiver.
+
+        streamlines=True adds streamlines for the displayed field(s), without
+        changing the quiver return value. Each returned Quiver then exposes its
+        StreamplotSet as .streamlines. streamline_options is a dictionary of
+        Matplotlib streamplot settings; color='speed' uses velocity magnitude.
+        In both mode, raw streamlines stay raw_color. Missing vectors remain
+        masked; a regular grid with at least two rows/columns is required.
+        Streamline plots use equal pixel aspect. Default quiver directions are
+        preserved over upper-origin images; explicit angles='xy' uses the data
+        components directly for both artists. Remaining kwargs go to quiver.
         """
+        if not isinstance(streamlines, (bool, np.bool_)):
+            raise TypeError('streamlines must be Boolean.')
+        if streamline_options is not None and not isinstance(streamline_options, dict):
+            raise TypeError('streamline_options must be a dictionary or None.')
+        if streamline_options is not None and not streamlines:
+            raise ValueError('Set streamlines=True when supplying streamline_options.')
         if mode not in ('raw', 'filtered', 'both'):
             raise ValueError("mode must be 'raw', 'filtered' or 'both'.")
         if mode != 'raw' and self.vx_filtered is None:
             raise ValueError('No filtered field is available. Run postprocess() first.')
         if ax is None:
             ax = plt.axes()
+        def add_streamlines(artist, vx, vy, raw_layer=False):
+            if streamlines:
+                from .postprocess import _plot_streamlines
+                options = dict(streamline_options or {})
+                options.setdefault('density', 1.0)
+                options.setdefault('linewidth', 0.5)
+                options.setdefault('color', kwargs.get('color', 'C0'))
+                for name in ('cmap', 'norm'):
+                    if name in kwargs:
+                        options.setdefault(name, kwargs[name])
+                if raw_layer:
+                    # Match the comparison's constant-colour raw arrows even
+                    # when the filtered streamlines are coloured by speed.
+                    options['color'] = raw_color
+                artist.streamlines = _plot_streamlines(
+                    ax, self.x, self.y, vx, vy,
+                    quiver_angles=artist.angles, **options,
+                )
+            return artist
+
         if mode == 'raw':
-            return ax.quiver(self.x, self.y, self.vx, self.vy, **kwargs)
+            artist = ax.quiver(self.x, self.y, self.vx, self.vy, **kwargs)
+            return add_streamlines(artist, self.vx, self.vy)
         filtered_options = dict(kwargs)
         filtered_options.setdefault('color', 'C0')
         if mode == 'filtered':
-            return ax.quiver(self.x, self.y, self.vx_filtered, self.vy_filtered, **filtered_options)
+            artist = ax.quiver(self.x, self.y, self.vx_filtered, self.vy_filtered, **filtered_options)
+            return add_streamlines(artist, self.vx_filtered, self.vy_filtered)
         raw_options = dict(kwargs)
         raw_options['color'] = raw_color
         raw_options['label'] = 'Raw'
@@ -643,6 +685,7 @@ class Iwave(object):
         # Keep raw vectors a constant colour even if a colour array was supplied.
         raw_artist.set_array(None)
         raw_artist.set_facecolor(raw_color)
+        add_streamlines(raw_artist, self.vx, self.vy, raw_layer=True)
         if kwargs.get('scale') is None:
             # Matplotlib computes its automatic scale on the first draw. Reuse
             # that scale so the overlay does not compare differently sized arrows.
@@ -657,4 +700,5 @@ class Iwave(object):
         filtered_artist = ax.quiver(
             self.x, self.y, self.vx_filtered, self.vy_filtered, **filtered_options,
         )
+        add_streamlines(filtered_artist, self.vx_filtered, self.vy_filtered)
         return raw_artist, filtered_artist
