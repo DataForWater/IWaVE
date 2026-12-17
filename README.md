@@ -406,6 +406,108 @@ does not enable either calculation. For DE, use an unpenalised fit (`de_options=
 spectral bounds: penalised fits are flagged invalid, not treated as calibrated estimates.
 
 
+### Reconstructing resolution and velocity-profile parameters
+
+Velocity is always fitted. The optional parameter path can also reconstruct
+resolution, depth and profile `alpha`, independently. Existing calls keep their
+original behaviour. Keep a positive nominal `resolution` in `Iwave(...)`; fitted
+local scales are stored separately and do not change that calibration.
+
+```python
+# After loading images: fit velocity and resolution, with fixed depth/profile.
+iw.velocimetry(
+    depth=0.40, alpha=0.85,
+    estimate_resolution=True, resolution_bounds=(0.015, 0.060),
+    calculate_spectral_uncertainty=True,
+)
+
+# Allow depth and alpha as well. This intentionally triggers an equifinality warning.
+iw.velocimetry(
+    depth=0.40, estimate_depth=True, dmin=0.10, dmax=1.00,
+    alpha=0.85, estimate_alpha=True, alpha_bounds=(0.5, 1.0),
+    estimate_resolution=True, resolution_bounds=(0.015, 0.060),
+    profile_shape="exponential",
+    calculate_spectral_uncertainty=True,
+    de_options={"scipy_options": {"seed": 4}},
+    parameter_options={"workers": 2},
+)
+```
+
+`estimate_resolution` and `estimate_alpha` default to False. `estimate_depth=None`
+retains the `depth=0` convention; True makes the supplied positive depth an
+initial value, and False requires a positive fixed depth. Positive resolution
+bounds default to half/twice the nominal calibration. Equal bounds mean a fixed
+parameter. More than one free optional parameter produces a warning: large
+errors from equifinality can remain even after numerical convergence.
+
+Profile options are **`"linear"` and `"exponential"` only**. Linear is unchanged.
+Exponential is a **placeholder**, warns when selected and currently returns
+exactly the linear equation with alpha passed unchanged. Alpha's intended
+physical meaning can differ between families; no exponential interpretation is
+claimed yet. Replace only `dispersion.dispersion_exponential()` when its equation
+is ready, and choose suitable alpha bounds. Fitting, plots and uncertainty use
+that same function.
+
+The new path keeps measured spectra in radians/frame and radians/pixel.
+Resolution enters only the trial physical model. There is no nominal-resolution
+speed mask, and spectral crops retain their original bin coordinates. In DE,
+initial passes fit velocity and optional resolution at fixed reference depth and
+alpha; only the final full-spectrum pass releases depth/alpha. It removes the
+initial speed penalty. Free depth/alpha require at least two passes. The default
+is `[2, 1]`; use `de_options` for `pass_downsampling`, `penalty_weight`,
+`gauss_width` and nested `scipy_options`. New-path DE defaults are popsize 8,
+maxiter 2000, tol 1e-7, atol 1e-10 and polish True. Parallelise windows with
+`parameter_options["workers"]`, not inner DE workers. Resolution/depth/profile
+cannot be reconstructed with the wave component disabled.
+
+```python
+iw.velocimetry(
+    method="HNM", depth=0.40, alpha=0.85,
+    estimate_resolution=True, resolution_bounds=(0.015, 0.060),
+    hnm_options={"resolution_samples": 9, "n_candidates": 12},
+    calculate_spectral_uncertainty=True,
+)
+```
+
+Hough reuses one detected ridge set over a bank of 2D velocity accumulators at
+trial scales; it estimates velocity/resolution with depth/alpha fixed. NM then
+releases the requested depth/alpha while continuing to fit velocity/resolution.
+Joint starts are ranked by the same full-spectrum score and retain scale
+diversity. The common refinement circle is in image-velocity coordinates, so
+changing resolution does not itself violate a physical-velocity circle. This
+new path requires fixed sampling and refinement; adaptive sampling and joint
+mode-ambiguity comparisons are not implemented. Unsupported requests raise an
+error rather than silently changing method. Existing fixed-parameter HNM options
+and mode comparisons remain on the original path. Joint-path NM defaults are
+12 starts and maxfev 1600 per start; user settings override these.
+
+Results are `iw.vx`, `iw.vy`, `iw.d`, `iw.resolution_map` and `iw.alpha_map`.
+With uncertainty enabled, `iw.spectral_uncertainty` adds `resolution_bounds` and
+`alpha_bounds` alongside velocity/depth bounds. Bounds use the joint spectral-noise
+covariance, including velocity--resolution coupling. Weak curvature, failed fits
+and boundary-limited intervals are flagged, not replaced by reassuring numbers.
+These are local model-conditional intervals, not total physical-error bounds.
+
+```python
+fig, axes = iw.plot_transect(column=0)  # automatically adds reconstructed parameters
+# include_depth=False, include_resolution=False or include_alpha=False hides a panel.
+```
+
+Transect positions use pixels; independently fitted local scales do not justify
+converting absolute pixel positions to metres. Fitted-spectrum plots use each
+window's actual reconstructed parameters. For cached data, supply **full averaged
+bin powers before masking**, with matching time/window sizes:
+
+```python
+iw.set_nondimensional_spectrum(power, n_averages=11, n_effective=7.5625)
+```
+
+Old speed-masked arrays cannot safely support scale reconstruction. Normal video
+requests calculate power once per batch and keep complete pre-threshold power
+for uncertainty. The integrated edition retains its existing gathered-input FFT
+and workspace, including in the new path; it does not repeat the FFT for noise
+context. Only two focused new tests are added in `tests/test_parameters.py`.
+
 ### Estimating water depth as well as x and y-directional velocity
 
 The depth estimation is enabled by setting `depth = 0` in `iw.velocimetry`. In the `main()` function above, replace the
