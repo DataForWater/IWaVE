@@ -13,7 +13,8 @@ def intensity(
     fps: float,
     gauss_width: float,
     gravity_waves_switch: bool=True,
-    turbulence_switch: bool=True
+    turbulence_switch: bool=True,
+    profile_shape: str = 'linear',
 ):
     """Predict a window's power spectrum for a trial velocity and depth.
 
@@ -48,7 +49,7 @@ def intensity(
     kt, ky, kx = spectral.wave_numbers(window_dims, res, fps)
 
     # Predict the frequencies of waves and flow-carried patterns for the trial velocity.
-    kt_gw, kt_turb = dispersion(ky, kx, velocity, depth, vel_indx)
+    kt_gw, kt_turb = dispersion(ky, kx, velocity, depth, vel_indx, profile_shape=profile_shape)
 
     # Build the predicted power spectrum around those frequencies.
     th_spectrum = theoretical_spectrum(
@@ -65,7 +66,8 @@ def dispersion(
         kx: np.ndarray, 
         velocity: Tuple[float, float],
         depth: float, 
-        vel_indx: float
+        vel_indx: float,
+        profile_shape: str = 'linear',
 ):
     """Predict frequencies for waves and for patterns carried by the flow.
 
@@ -75,6 +77,13 @@ def dispersion(
     The first describes gravity-capillary waves; the second describes flow-carried
     patterns or particles.
     """
+
+    # Route the optional profile explicitly. The default linear calculations
+    # below are unchanged for all existing callers.
+    if profile_shape == 'exponential':
+        return dispersion_exponential(ky, kx, velocity, depth, vel_indx)
+    if profile_shape != 'linear':
+        raise ValueError("profile_shape must be 'linear' or 'exponential'.")
 
     # Make a grid containing every combination of x and y wavenumbers.
     kx, ky = np.meshgrid(kx, ky)
@@ -103,6 +112,18 @@ def dispersion(
     kt_turb = omega_a
 
     return kt_gw, kt_turb
+
+def dispersion_exponential(ky, kx, velocity, depth, alpha):
+    """PLACEHOLDER: replace this body with the derived exponential equation.
+
+    Until replaced, return EXACTLY the current linear equation with alpha passed
+    unchanged. No exponential physics or new interpretation of alpha is claimed.
+    DE, NM, Hough numerical inversion, fitted-spectrum plots and uncertainty all
+    use this function, so the future equation needs one implementation only.
+    Keep outputs (waves, carried) in rad/s, each shaped (1, len(ky), len(kx)).
+    """
+    return dispersion(ky, kx, velocity, depth, alpha, profile_shape='linear')
+
 
 def beta_calc(
         k_mod: np.ndarray,

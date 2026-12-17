@@ -133,6 +133,10 @@ class Iwave(object):
         """
         self.window_chunk_size = window_chunk_size
         self.resolution = resolution
+        # Fitted local scale/profile maps never overwrite the supplied calibration.
+        self.parameter_reconstruction = False
+        self.resolution_map = self.alpha_map = None
+        self.profile_shape = 'linear'
         # Use even window widths and heights so the reduced-size fitting pass can halve
         # them.
         # The current reduction method uses a factor of two.
@@ -375,6 +379,9 @@ class Iwave(object):
         log=True shows power on a logarithmic colour scale. ax can reuse an existing
         Matplotlib plot area. Other keyword options go to pcolormesh.
         """
+        if self.parameter_reconstruction:
+            from .parameter_plotting import plot_spectrum
+            return plot_spectrum(self, window_idx, dim, slice, ax, log, **kwargs)
         spectrum_sel = self.spectrum[window_idx]
         p = io.plot_spectrum(spectrum_sel, self.kt, self.ky, self.kx, dim, slice, ax=ax, log=log, **kwargs)
         return p
@@ -395,6 +402,9 @@ class Iwave(object):
         not the depth/alpha from the fitted result. To draw the actual fitted depth,
         use the explicit dispersion + io.plot_spectrum_fitted example in README.md.
         """
+        if self.parameter_reconstruction:
+            from .parameter_plotting import plot_spectrum
+            return plot_spectrum(self, window_idx, dim, slice, ax, log, fitted=True, **kwargs)
         spectrum_sel = self.spectrum[window_idx]
         # This older plotting helper uses the fixed depth and alpha written below,
         # not the values from the last fit. For another depth or alpha, follow the
@@ -497,6 +507,16 @@ class Iwave(object):
         raise NotImplementedError
 
 
+    def set_nondimensional_spectrum(self, power, *, n_averages=1, n_effective=None):
+        """Supply full averaged bin powers before any resolution-dependent masking.
+
+        Use (windows, frequency, y, x), or (rows, columns, frequency, y, x).
+        time_size/window_size must match. Averaging metadata is used only for
+        spectral-noise uncertainty. Old preprocessed spectra are not full powers.
+        """
+        from .parameter_spectra import set_power
+        return set_power(self, power, n_averages=n_averages, n_effective=n_effective)
+
     def velocimetry(
         self,
         alpha: float = 0.85,
@@ -518,6 +538,13 @@ class Iwave(object):
         spectral_uncertainty_options: Optional[dict] = None,
         mode_ambiguity_options: Optional[dict] = None,
         spectral_contexts = None,
+        estimate_resolution: bool = False,
+        estimate_depth: Optional[bool] = None,
+        estimate_alpha: bool = False,
+        resolution_bounds = None,
+        alpha_bounds = (0.5, 1.0),
+        profile_shape: str = 'linear',
+        parameter_options = None,
         **opt_kwargs
     ):
         """Fit each window's velocity and optional depth, then store the results.
@@ -626,6 +653,29 @@ class Iwave(object):
         See the README option tables and SciPy's differential_evolution documentation
         for the full tuning reference.
         """
+        # Extra parameters need resolution-independent preprocessing and a joint
+        # covariance. Ordinary calls retain the original optimiser below.
+        from .parameters import is_parameter_request, run
+        if is_parameter_request(self, estimate_resolution, estimate_depth, estimate_alpha,
+                                profile_shape, parameter_options):
+            if calculate_mode_ambiguity:
+                raise NotImplementedError('Joint-parameter mode-ambiguity comparisons are not implemented; '
+                                          'local spectral uncertainty is available.')
+            return run(
+                self, alpha=alpha, depth=depth, estimate_resolution=estimate_resolution,
+                estimate_depth=estimate_depth, estimate_alpha=estimate_alpha,
+                resolution_bounds=resolution_bounds, alpha_bounds=alpha_bounds,
+                dmin=dmin, dmax=dmax, profile_shape=profile_shape, method=method,
+                de_options=de_options, hnm_options=hnm_options,
+                pass_downsampling=pass_downsampling, penalty_weight=penalty_weight,
+                gauss_width=gauss_width, gravity_waves_switch=gravity_waves_switch,
+                turbulence_switch=turbulence_switch,
+                calculate_spectral_uncertainty=calculate_spectral_uncertainty,
+                spectral_uncertainty_options=spectral_uncertainty_options,
+                spectral_contexts=spectral_contexts, parameter_options=parameter_options,
+                progress=progress, legacy=opt_kwargs)
+        self.parameter_reconstruction = False
+        self.resolution_map = self.alpha_map = None
         if self.spectrum is None:
             raise AttributeError(
                 "No images available. Please set images first `iw.imgs = imgs`, where `imgs` is a numpy array "
@@ -733,6 +783,7 @@ class Iwave(object):
                 self.spectral_uncertainty._set_window(index, metadata['spectral_uncertainty'], ambiguous)
 
     def plot_transect(self, *, row=None, column=None, include_depth=None,
+                      include_resolution=None, include_alpha=None,
                       show_uncertainty=True, show_modes=True, distance_units='pixels',
                       axes=None, label=None, color=None):
         """Plot existing results along one row or column of windows.
@@ -754,6 +805,14 @@ class Iwave(object):
         count, and set label/color, to compare methods. No fitting runs here.
         See io.plot_transect for the full list of options and symbol meanings.
         """
+        if self.parameter_reconstruction:
+            from .parameter_plotting import plot_transect
+            return plot_transect(self, row=row, column=column, include_depth=include_depth,
+                                 include_resolution=include_resolution, include_alpha=include_alpha,
+                                 show_uncertainty=show_uncertainty, show_modes=show_modes,
+                                 distance_units=distance_units, axes=axes, label=label, color=color)
+        if include_resolution or include_alpha:
+            raise ValueError('Resolution/profile panels require an extended parameter fit.')
         from iwave.io import plot_transect
         return plot_transect(self, row=row, column=column, include_depth=include_depth,
                              show_uncertainty=show_uncertainty, show_modes=show_modes,
