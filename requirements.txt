@@ -1,7 +1,7 @@
 # Packages already imported by this version of the source code.
 # Versions are not pinned; validation.json records the versions used for testing.
 numpy          # image/spectrum arrays and numerical calculations
-scipy          # fitting methods, peak finding, smoothing and noise calculations
+scipy>=1.7     # fitting methods, bounded NM, peak finding and noise calculations
 numba          # compile repeated numerical calculations for the CPU
 rocket-fft     # calculate transforms over time and across the image
 numexpr        # evaluate the wave-prediction formulas

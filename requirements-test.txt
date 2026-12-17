@@ -1,0 +1,3 @@
+# Install runtime packages as well as pytest for the tests.
+-r requirements.txt
+pytest
